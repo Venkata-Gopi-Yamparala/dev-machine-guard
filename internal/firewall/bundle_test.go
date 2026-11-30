@@ -444,9 +444,8 @@ func TestUninstall_WaitsForRunningTick(t *testing.T) {
 
 // The confirmed version's zip gone (B1: it no longer invalidates the agent
 // version): the seed's is used. The confirmed version's zip damaged: the
-// failure is reported and nothing is installed from it or from the seed
-// (an older seed zip would downgrade the firewall); the step returns, it
-// never fails the tick.
+// failure is reported and nothing is installed from it or from the seed;
+// the step returns, it never fails the tick.
 func TestReconcile_ConfirmedZipMissingOrDamaged(t *testing.T) {
 	t.Run("missing: the seed's", func(t *testing.T) {
 		h := newHarness(t, testEndpoint)
@@ -559,6 +558,52 @@ func TestReconcile_SeedFallbackIsLoggedAndReported(t *testing.T) {
 			if len(h.api.events) != 0 {
 				t.Errorf("reported recovered on the tick that fell back: %v", h.api.events)
 			}
+		})
+	}
+}
+
+// The firewall is never replaced by an older build (version, then build),
+// whoever installed it (a later DMG version before a DMG rollback, or the
+// loader): it is kept, and set up again when its service is not running it.
+// A newer or unreadable installed build does not block an install.
+func TestReconcile_NeverInstallsOlder(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		instVer, instBuild string
+		svcCurrent         bool
+		want               Outcome
+		wantInstalled      string
+	}{
+		{"newer version running", "0.3.0", "50", true, OutcomeUpToDate, "0.3.0 (50)"},
+		{"newer build running", "0.2.0", "43", true, OutcomeUpToDate, "0.2.0 (43)"},
+		{"newer, service stopped", "0.3.0", "50", false, OutcomeInstalled, "0.3.0 (50)"},
+		{"older version", "0.1.0", "60", true, OutcomeInstalled, "0.2.0 (42)"},
+		{"older build", "0.2.0", "41", true, OutcomeInstalled, "0.2.0 (42)"},
+		{"prerelease of the same version", "0.2.0-rc.1", "42", true, OutcomeInstalled, "0.2.0 (42)"},
+		{"unreadable installed version", "", "", true, OutcomeInstalled, "0.2.0 (42)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, testEndpoint)
+			h.m.WantInstall = true
+			h.installed(tc.instVer, tc.instBuild)
+			if tc.instVer == "" {
+				must(t, os.WriteFile(h.m.exe(), []byte("an old build without version --json"), 0o755))
+			}
+			if !tc.svcCurrent {
+				h.svc.running, h.svc.stopped = false, true
+			}
+			h.bundle(0, "0.2.0", "42", false)
+			if got := h.m.Reconcile(context.Background()); got != tc.want {
+				t.Fatalf("Reconcile = %s, want %s (reports %q)", got, tc.want, h.reports)
+			}
+			if v := h.installedVersion(); v != tc.wantInstalled {
+				t.Errorf("installed %q, want %q", v, tc.wantInstalled)
+			}
+			if !h.m.serviceCurrent() {
+				t.Errorf("service not running the installed exe: %+v", h.svc)
+			}
+			h.wantReports()
+			h.wantNoStaging()
 		})
 	}
 }

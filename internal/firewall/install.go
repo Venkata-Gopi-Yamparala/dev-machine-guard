@@ -36,21 +36,56 @@ func (m *Manager) installBundle(ctx context.Context) Outcome {
 	}
 	key, _ := updatestate.FileSHA256(zip)
 	installed := m.exeVersionOf(ctx, m.exe())
-	return m.stageAndSwap(ctx, installed.String(), "from "+zip, key, func(ctx context.Context) (string, string, bool) {
-		return m.stageBundle(ctx, zip, key)
+	var older *exeVersion
+	out := m.stageAndSwap(ctx, installed.String(), "from "+zip, key, func(ctx context.Context) (string, string, bool) {
+		exe, dir, v, ok := m.stageBundle(ctx, zip, key)
+		if ok && installed != nil {
+			if c, known := compareFirewall(v, installed); known && c < 0 {
+				older = v
+				return "", dir, false
+			}
+		}
+		return exe, dir, ok
 	})
+	if older != nil {
+		return m.keepNewer(ctx, installed, older)
+	}
+	return out
+}
+
+// keepNewer keeps an installed firewall that is newer than the bundled one
+// (the loader's, or one a later DMG version installed before a DMG
+// rollback): a firewall is never replaced by an older build, and a bad
+// build is withdrawn by shipping a newer one. Its service is set up again
+// with its own `install` when it is not running it with this ConfigPath.
+func (m *Manager) keepNewer(ctx context.Context, installed, bundled *exeVersion) Outcome {
+	m.Logf("firewall: the installed on-device firewall %s is newer than the bundled %s; keeping it", installed, bundled)
+	if m.serviceCurrent() {
+		m.clearReports()
+		return OutcomeUpToDate
+	}
+	if out, code, err := m.runExe(ctx, m.exe(), "install", "--config", m.ConfigPath); err != nil || code != 0 {
+		msg := fmt.Sprintf("%s install failed for the installed %s (exit %d): %s", m.exe(), installed, code, out)
+		m.Logf("firewall: failed to set up the on-device firewall service again: %s", msg)
+		m.fail(ctx, CodeServiceInstallFailed, "", msg)
+		return OutcomeFailed
+	}
+	m.Logf("firewall: on-device firewall %s set up and started", installed)
+	m.clearReports()
+	return OutcomeInstalled
 }
 
 // noteSeedFallback logs that the zip comes from the seed, not from the
 // confirmed version's dir, and why. When that version's manifest lists a
 // firewall zip that is gone (deleted, quarantined, replaced by a folder), it
 // is also reported (on_device_firewall_bundle_fallback): the seed's zip may
-// be older than the confirmed version's. A version staged while the
+// be older than the confirmed version's (it is then not installed over the
+// newer installed firewall, keepNewer). A version staged while the
 // firewall was off lists none: that is expected, and only logged.
 func (m *Manager) noteSeedFallback(ctx context.Context, confirmed, zip string) {
 	want := filepath.Join(confirmed, updatestate.FirewallZipFile)
 	if man, err := updatestate.ReadManifest(confirmed); err != nil || man.Files[updatestate.FirewallZipFile] == "" {
-		m.Logf("firewall: the confirmed version (%s) carries no firewall zip; installing the seed's %s", confirmed, zip)
+		m.Logf("firewall: the confirmed version (%s) carries no firewall zip; using the seed's %s", confirmed, zip)
 		return
 	}
 	why := "is missing"
@@ -62,7 +97,7 @@ func (m *Manager) noteSeedFallback(ctx context.Context, confirmed, zip string) {
 	} else if !os.IsNotExist(err) {
 		why = fmt.Sprintf("cannot be read (%v)", err)
 	}
-	msg := fmt.Sprintf("%s %s although its version lists it; installing the seed's %s instead", want, why, zip)
+	msg := fmt.Sprintf("%s %s although its version lists it; using the seed's %s instead (it is never installed over a newer firewall)", want, why, zip)
 	m.Logf("firewall: %s", msg)
 	m.keepError = true
 	m.fail(ctx, CodeBundleFallback, "", msg)

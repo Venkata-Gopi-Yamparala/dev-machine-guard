@@ -192,15 +192,21 @@ removal go through the console.
   reported with the `on_device_firewall_*` code for it. A version whose
   firewall zip goes missing later (quarantined, or
   `INSTALLONDEVICEFIREWALL=0`) stays a valid agent version; the firewall
-  step then installs the seed's zip, and logs and reports which file was
-  gone (`on_device_firewall_bundle_fallback`). With
+  step then uses the seed's zip (never over a newer installed firewall),
+  and logs and reports which file was gone (`on_device_firewall_bundle_fallback`). With
   `AUTOUPDATE=0`, the firewall changes only with a new MSI.
+- **Never older.** The firewall is never replaced by an older build (by
+  version, then build number), whoever installed it: a DMG version that is
+  rolled back, or a seed or an older MSI that carries an older zip, leaves
+  the newer firewall in place (and starts its service if it is stopped). A
+  bad firewall build is withdrawn by shipping a newer one.
 - **Turning it on for a host that has already self-updated.** A DMG version
   that self-update staged while the firewall was off carries no firewall
   zip, and is not given one later. Until the next DMG release is staged
   (with the zip), such a host installs the firewall the MSI carries, from
   `seed\<MSI version>\`. That is the firewall baked into the MSI you
-  deployed, possibly older than the one in the DMG version the host runs.
+  deployed, possibly older than the one in the DMG version the host runs
+  (a newer firewall already on the host is kept).
   To start with the newest firewall, turn it on by deploying the **current**
   MSI with `INSTALLONDEVICEFIREWALL=1` (an upgrade, or a repair of the
   current MSI), not an older MSI.

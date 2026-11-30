@@ -2,6 +2,7 @@ package firewall
 
 import (
 	"archive/zip"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/step-security/dev-machine-guard/internal/fwpath"
@@ -29,6 +31,63 @@ func (v *exeVersion) String() string {
 		return "unknown"
 	}
 	return fmt.Sprintf("%s (%s)", v.Version, v.Build)
+}
+
+// compareFirewall orders two firewall builds: by version (x.y.z, then a
+// prerelease before its release, prereleases in string order), then by
+// build number. ok is false when either cannot be read that way.
+func compareFirewall(a, b *exeVersion) (c int, ok bool) {
+	pa, oka := parseFirewallVersion(a)
+	pb, okb := parseFirewallVersion(b)
+	if !oka || !okb {
+		return 0, false
+	}
+	for i := 0; i < 3; i++ {
+		if c := cmp.Compare(pa.core[i], pb.core[i]); c != 0 {
+			return c, true
+		}
+	}
+	switch {
+	case pa.pre == pb.pre:
+	case pa.pre == "":
+		return 1, true
+	case pb.pre == "":
+		return -1, true
+	default:
+		return strings.Compare(pa.pre, pb.pre), true
+	}
+	return cmp.Compare(pa.build, pb.build), true
+}
+
+type firewallVersion struct {
+	core  [3]uint64
+	pre   string
+	build uint64
+}
+
+func parseFirewallVersion(v *exeVersion) (firewallVersion, bool) {
+	var p firewallVersion
+	if v == nil {
+		return p, false
+	}
+	core, pre, _ := strings.Cut(v.Version, "-")
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return p, false
+	}
+	for i, s := range parts {
+		n, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			return p, false
+		}
+		p.core[i] = n
+	}
+	b, err := strconv.ParseUint(v.Build, 10, 64)
+	if err != nil {
+		return p, false
+	}
+	p.pre, p.build = pre, b
+	return p, true
 }
 
 // exeVersionOf runs `<path> version --json`; nil when the exe is missing or
@@ -79,29 +138,30 @@ func (m *Manager) checkSignedChecksum(ctx context.Context, checksum, signed, wha
 // the file unpacked) the way a download is verified, with no network: its
 // sha256 against the .sha256 beside it when present, the .sha256.sig beside
 // it with the release key (required), the zip shape, the Authenticode
-// publisher and the exe's version --json. It returns the staged exe and the
-// private staging dir (the caller removes it).
-func (m *Manager) stageBundle(ctx context.Context, zip, key string) (exe, dir string, ok bool) {
+// publisher and the exe's version --json. It returns the staged exe, the
+// private staging dir (the caller removes it) and the version the exe
+// reports.
+func (m *Manager) stageBundle(ctx context.Context, zip, key string) (exe, dir string, v *exeVersion, ok bool) {
 	dir, err := os.MkdirTemp(m.StateDir, "fw-staging-")
 	if err != nil {
 		msg := fmt.Sprintf("Failed to create a staging dir: %v", err)
 		m.Logf("firewall: %s", msg)
 		m.fail(ctx, CodeMktempFailed, key, msg)
-		return "", "", false
+		return "", "", nil, false
 	}
 	staged := filepath.Join(dir, updatestate.FirewallZipFile)
 	if err := copyFile(zip, staged); err != nil {
 		msg := fmt.Sprintf("Failed to copy %s to the staging dir: %v", zip, err)
 		m.Logf("firewall: %s", msg)
 		m.fail(ctx, CodeMktempFailed, key, msg)
-		return "", dir, false
+		return "", dir, nil, false
 	}
 	sum, err := updatestate.FileSHA256(staged)
 	if err != nil || sum != key {
 		msg := fmt.Sprintf("%s changed while it was staged", zip)
 		m.Logf("firewall: %s", msg)
 		m.fail(ctx, CodeChecksumMismatch, key, msg)
-		return "", dir, false
+		return "", dir, nil, false
 	}
 	src := filepath.Dir(zip)
 	if b, err := os.ReadFile(filepath.Join(src, updatestate.FirewallSumFile)); err == nil { // #nosec G304 -- MSI/updater-owned dir
@@ -109,7 +169,7 @@ func (m *Manager) stageBundle(ctx context.Context, zip, key string) (exe, dir st
 			msg := fmt.Sprintf("%s sha256 %s does not match %s (%s)", zip, sum, updatestate.FirewallSumFile, want)
 			m.Logf("firewall: %s", msg)
 			m.fail(ctx, CodeChecksumMismatch, key, msg)
-			return "", dir, false
+			return "", dir, nil, false
 		}
 	}
 	if testFirewallUnsigned() {
@@ -120,10 +180,10 @@ func (m *Manager) stageBundle(ctx context.Context, zip, key string) (exe, dir st
 			msg := fmt.Sprintf("No signed checksum (%s) beside %s", updatestate.FirewallSigFile, zip)
 			m.Logf("firewall: %s; not installing", msg)
 			m.fail(ctx, CodeSignatureInvalid, key, msg)
-			return "", dir, false
+			return "", dir, nil, false
 		}
 		if !m.checkSignedChecksum(ctx, sum, string(sig), zip, key) {
-			return "", dir, false
+			return "", dir, nil, false
 		}
 	}
 	exe = filepath.Join(dir, "unpacked", fwpath.ExeName)
@@ -131,7 +191,7 @@ func (m *Manager) stageBundle(ctx context.Context, zip, key string) (exe, dir st
 		msg := fmt.Sprintf("%s: %v", zip, err)
 		m.Logf("firewall: failed to unpack the on-device firewall: %s", msg)
 		m.fail(ctx, CodeUnpackFailed, key, msg)
-		return "", dir, false
+		return "", dir, nil, false
 	}
 	if testFirewallUnsigned() {
 		m.Logf("firewall: WARNING: test-key build with DMG_TEST_FIREWALL_UNSIGNED=1: skipping the Authenticode check of %s", zip)
@@ -139,17 +199,17 @@ func (m *Manager) stageBundle(ctx context.Context, zip, key string) (exe, dir st
 		msg := fmt.Sprintf("On-device firewall in %s: %v", zip, err)
 		m.Logf("firewall: Authenticode check failed: %s", msg)
 		m.fail(ctx, CodeAuthenticodeFailed, key, msg)
-		return "", dir, false
+		return "", dir, nil, false
 	}
-	v := m.exeVersionOf(ctx, exe)
+	v = m.exeVersionOf(ctx, exe)
 	if v == nil {
 		msg := fmt.Sprintf("The on-device firewall in %s does not report its version (version --json)", zip)
 		m.Logf("firewall: %s", msg)
 		m.fail(ctx, CodeBuildMismatch, key, msg)
-		return "", dir, false
+		return "", dir, nil, false
 	}
 	m.Logf("firewall: on-device firewall %s in %s verified", v, zip)
-	return exe, dir, true
+	return exe, dir, v, true
 }
 
 // zipExeSHA256 is the sha256 of the firewall exe inside a well-formed

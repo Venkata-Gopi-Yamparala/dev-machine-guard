@@ -252,9 +252,12 @@ func dropFirewallWithoutBundle(values map[string]any, w io.Writer) bool {
 // probation: updatestate.ConfirmedVersion, the bootstrap's own pick rule),
 // then the MSI's seed as a last resort. Never the running updater's own dir:
 // the bootstrap runs the previous or the seed's updater during probation or
-// after repeated updater failures, and installing from that dir would
-// downgrade the firewall. A confirmed dir that is otherwise damaged keeps
-// serving its zip: the zip is verified on its own (signature, sha256).
+// after repeated updater failures, so that dir's zip may be older. (The
+// firewall step never installs a build older than the installed one, from
+// any dir: a DMG rollback does not roll the firewall back, and a bad
+// firewall build is withdrawn by shipping a newer one.) A confirmed dir that
+// is otherwise damaged keeps serving its zip: the zip is verified on its own
+// (signature, sha256).
 func bundleDirs(layout updatestate.Layout) []string {
 	var dirs []string
 	if d := layout.ConfirmedVersionDir(); d != "" {
