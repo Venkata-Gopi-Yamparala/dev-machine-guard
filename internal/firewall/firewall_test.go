@@ -881,7 +881,6 @@ func TestUninstall_Residue(t *testing.T) {
 		want  string
 	}{
 		{"not elevated", func(h *harness) { h.elevated = false }, "on-device firewall ("},
-		{"lock held", func(h *harness) { h.lockHeld = true }, "another run held its lock"},
 		{"delete fails", func(h *harness) {
 			h.svc.deleteFails = true
 			h.m.Sys.Run = func(context.Context, time.Duration, string, ...string) (string, string, int, error) {
@@ -957,6 +956,22 @@ func TestReconcile_LockBusyForADayIsReported(t *testing.T) {
 	h.lockHeld = true
 	for i := 0; i < 23; i++ {
 		tick(OutcomeBusy)
+	}
+	h.wantReports()
+}
+
+// A lock still held after the uninstall's wait (another installer, or a
+// process that never lets go) does not leave the firewall behind: the
+// update ticks are stopped first, so nothing of DMG's races the removal.
+func TestUninstall_LockStillHeldStillRemoves(t *testing.T) {
+	h := newHarness(t, testEndpoint)
+	h.installed("0.1.0", "41")
+	h.lockHeld = true
+	if left := h.uninstall(); len(left) != 0 {
+		t.Fatalf("left %v", left)
+	}
+	if h.svc.exists || fileExists(h.m.exe()) || dirExists(h.m.Dir) {
+		t.Errorf("firewall left behind: service %v, exe %v, dir %v", h.svc.exists, fileExists(h.m.exe()), dirExists(h.m.Dir))
 	}
 	h.wantReports()
 }

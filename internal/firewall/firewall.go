@@ -458,13 +458,18 @@ func (m *Manager) waitInstaller(ctx context.Context) bool {
 // reports residue as on_device_firewall_uninstall_failed. It never fails the
 // caller's uninstall.
 //
-// It takes the firewall lock first (waiting up to uninstallLockWait for a
-// tick that holds it), whether or not a firewall is present, and returns it
-// held: the caller releases it only after the scheduled tasks are deleted
-// and DMG's processes are stopped. An update tick that starts meanwhile
-// finds the lock held and skips, so it can neither reinstall the firewall it
-// just removed nor install one, which would be left running with no agent.
-// release is never nil, and safe to call more than once.
+// The caller first stops the update ticks (deletes the update task and
+// stops DMG's processes: schtasks.StopUpdateTicks), so no tick holds or
+// takes the lock. Uninstall then takes the firewall lock (waiting up to
+// uninstallLockWait), whether or not a firewall is present, and returns it
+// held: the caller releases it only after the rest of the teardown, so a
+// tick that starts anyway (a CLI uninstall runs outside msiexec) finds the
+// lock held and skips, and can neither reinstall the firewall it just
+// removed nor install one, which would be left running with no agent. A
+// lock still held after the wait (another installer, or a process that
+// never lets go) does not stop the removal: with the ticks stopped,
+// nothing of DMG's races it. release is never nil, and safe to call more
+// than once.
 func (m *Manager) Uninstall(ctx context.Context) (left []string, release func()) {
 	m.normalize()
 	release = func() {}
@@ -487,14 +492,11 @@ func (m *Manager) Uninstall(ctx context.Context) (left []string, release func())
 		return nil, release
 	}
 	m.Logf("firewall: removing the on-device firewall...")
-	if lockErr == nil {
-		m.recoverSwap()
-	}
 	if lockErr != nil {
-		left = []string{"on-device firewall (another run held its lock)"}
-	} else {
-		left = m.remove(ctx)
+		m.Logf("firewall: the on-device firewall lock is still held after %s (%v); removing it without the lock", uninstallLockWait, lockErr)
 	}
+	m.recoverSwap()
+	left = m.remove(ctx)
 	if len(left) > 0 {
 		what := strings.Join(left, ", ")
 		m.Logf("firewall: on-device firewall removal incomplete; still present: %s", what)

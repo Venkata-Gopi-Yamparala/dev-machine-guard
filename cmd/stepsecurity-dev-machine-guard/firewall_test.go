@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/step-security/dev-machine-guard/internal/config"
+	"github.com/step-security/dev-machine-guard/internal/executor"
 	"github.com/step-security/dev-machine-guard/internal/firewall"
 	"github.com/step-security/dev-machine-guard/internal/fwpath"
+	"github.com/step-security/dev-machine-guard/internal/progress"
 	"github.com/step-security/dev-machine-guard/internal/updatestate"
 )
 
@@ -188,5 +190,40 @@ func TestDropFirewallWithoutBundle(t *testing.T) {
 				t.Errorf("message %q", out.String())
 			}
 		})
+	}
+}
+
+// The Windows uninstall stops the update ticks before it removes the
+// on-device firewall, and keeps the firewall's lock until the rest of the
+// scheduler teardown is done, also when that fails.
+func TestUninstallWindowsOrder(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		var steps []string
+		saved := []any{stopUpdateTicks, removeFirewallForUninstall, uninstallScheduledTasks}
+		t.Cleanup(func() {
+			stopUpdateTicks = saved[0].(func(executor.Executor, *progress.Logger))
+			removeFirewallForUninstall = saved[1].(func(executor.Executor, *progress.Logger) func())
+			uninstallScheduledTasks = saved[2].(func(executor.Executor, *progress.Logger) error)
+		})
+		stopUpdateTicks = func(executor.Executor, *progress.Logger) { steps = append(steps, "stop ticks") }
+		removeFirewallForUninstall = func(executor.Executor, *progress.Logger) func() {
+			steps = append(steps, "remove firewall")
+			return func() { steps = append(steps, "release lock") }
+		}
+		uninstallScheduledTasks = func(executor.Executor, *progress.Logger) error {
+			steps = append(steps, "delete tasks")
+			if fail {
+				return errors.New("schtasks failed")
+			}
+			return nil
+		}
+		err := uninstallWindows(nil, nil)
+		if (err != nil) != fail {
+			t.Fatalf("fail=%v: err %v", fail, err)
+		}
+		want := []string{"stop ticks", "remove firewall", "delete tasks", "release lock"}
+		if strings.Join(steps, ", ") != strings.Join(want, ", ") {
+			t.Errorf("fail=%v: steps %v, want %v", fail, steps, want)
+		}
 	}
 }

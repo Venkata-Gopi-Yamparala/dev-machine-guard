@@ -289,3 +289,44 @@ func TestUninstall_LegacyLeavesUpdateTask(t *testing.T) {
 		t.Fatal("a non-bootstrap uninstall deleted the MSI's update task (M-2)")
 	}
 }
+
+// StopUpdateTicks ends and deletes the update task, then stops DMG's
+// processes under the install root, before the firewall is removed; off a
+// bootstrap layout it does nothing.
+func TestStopUpdateTicks(t *testing.T) {
+	root := t.TempDir()
+	stopped, _ := stubPlatformHooks(t)
+	executablePath = func() (string, error) {
+		return filepath.Join(root, "seed", "1.2.3", "stepsecurity-dev-machine-guard.exe"), nil
+	}
+	e := newUpdateTaskExec()
+	e.SetFile(filepath.Join(root, launcher.BootstrapBinary), []byte{})
+	e.present[taskName] = true
+	e.present[updateTaskName] = true
+	StopUpdateTicks(e, newTestLogger())
+	end, del := -1, -1
+	for i, c := range e.calls {
+		switch {
+		case strings.HasPrefix(c, "schtasks /end") && strings.Contains(c, updateTaskName):
+			end = i
+		case strings.HasPrefix(c, "schtasks /delete") && strings.Contains(c, updateTaskName):
+			del = i
+		case strings.HasPrefix(c, "schtasks /delete"):
+			t.Errorf("deleted another task: %s", c)
+		}
+	}
+	if end < 0 || del < end {
+		t.Errorf("calls %q: want the update task ended, then deleted", e.calls)
+	}
+	if *stopped != root {
+		t.Errorf("stopped processes under %q, want %q", *stopped, root)
+	}
+
+	*stopped = ""
+	executablePath = func() (string, error) { return filepath.Join(t.TempDir(), "agent.exe"), nil }
+	e = newUpdateTaskExec()
+	StopUpdateTicks(e, newTestLogger())
+	if len(e.calls) != 0 || *stopped != "" {
+		t.Errorf("off a bootstrap layout: calls %q, stopped %q", e.calls, *stopped)
+	}
+}

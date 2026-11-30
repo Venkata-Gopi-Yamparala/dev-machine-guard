@@ -242,7 +242,10 @@ removal go through the console.
   `on_device_firewall_bundle_missing`.
 - **Removal.** Remove it from the console (the on-device firewall removal
   setting, per device or for the organization): the next update tick removes
-  it. `msiexec /x` removes it too. MSI repairs and upgrades leave it running.
+  it. `msiexec /x` removes it too: the agent's uninstall first deletes the
+  update task and stops DMG's processes, so no update tick can hold the
+  firewall's lock or install it again, then removes the firewall. MSI
+  repairs and upgrades leave it running.
 - **Intune.** Detection is `AgentVersion`, so changing only the install
   command of an existing app does nothing: publish a new app version (or
   repair in place with `REINSTALL=ALL REINSTALLMODE=omus

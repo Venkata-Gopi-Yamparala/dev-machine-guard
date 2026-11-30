@@ -522,15 +522,7 @@ func main() {
 		retireIDs := retireCandidatesOnUninstall(exec, log, cfg)
 		switch runtime.GOOS {
 		case model.PlatformWindows:
-			// The on-device firewall first (MSI layout only), while its
-			// config and the update state are still in place. Its lock stays
-			// held until the scheduled tasks are deleted and DMG's processes
-			// are stopped, so an update tick (a CLI uninstall runs outside
-			// msiexec) cannot install it again mid-teardown.
-			releaseFirewall := removeFirewallOnUninstall(exec, log)
-			err := schtasks.Uninstall(exec, log)
-			releaseFirewall()
-			if err != nil {
+			if err := uninstallWindows(exec, log); err != nil {
 				log.Error("%v", err)
 				os.Exit(1)
 			}

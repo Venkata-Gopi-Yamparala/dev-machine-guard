@@ -269,6 +269,27 @@ func bundleDirs(layout updatestate.Layout) []string {
 	return dirs
 }
 
+// The Windows uninstall's steps, in order; tests replace them.
+var (
+	stopUpdateTicks            = schtasks.StopUpdateTicks
+	removeFirewallForUninstall = removeFirewallOnUninstall
+	uninstallScheduledTasks    = schtasks.Uninstall
+)
+
+// uninstallWindows is the Windows uninstall's scheduler teardown. On an MSI
+// install: first the update ticks stop (the update task deleted, DMG's
+// processes stopped), so none holds the on-device firewall's lock or
+// installs the firewall again; then the firewall is removed (MSI layout
+// only), while its config and the update state are still in place, with
+// its lock held; then the rest of the scheduler and the update state go,
+// and only then is the lock released.
+func uninstallWindows(exec executor.Executor, log *progress.Logger) error {
+	stopUpdateTicks(exec, log)
+	releaseFirewall := removeFirewallForUninstall(exec, log)
+	defer releaseFirewall()
+	return uninstallScheduledTasks(exec, log)
+}
+
 // removeFirewallOnUninstall removes the on-device firewall in `uninstall`
 // when this agent runs from an MSI layout (the MSI's uninstall action runs
 // the seed agent): on MSI hosts the agent owns the firewall, and the firewall

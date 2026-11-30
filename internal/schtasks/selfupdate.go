@@ -304,6 +304,34 @@ func isWithin(path, dir string) bool {
 // tasks, stop running DMG processes, then remove versions\, state\ and the
 // RunningVersion value. ProgramData is left alone (M-8 is out of scope).
 // Every step runs even if an earlier one failed; the errors are joined.
+// StopUpdateTicks is an uninstall's first step on an MSI install: it ends
+// and deletes the SYSTEM update task, then stops DMG's processes under the
+// install root (a running update tick among them; this process and the
+// on-device firewall's folder are spared), so no update tick holds the
+// on-device firewall's lock or installs the firewall again while the
+// uninstall removes it. A no-op off an MSI (bootstrap) layout. Best effort:
+// what it cannot stop is logged, and Uninstall still runs.
+func StopUpdateTicks(exec executor.Executor, log *progress.Logger) {
+	self, err := executablePath()
+	if err != nil {
+		return
+	}
+	root, ok := resolveBootstrapRoot(exec, self)
+	if !ok {
+		return
+	}
+	ctx := context.Background()
+	if _, estderr, eexit, eerr := exec.Run(ctx, "schtasks", "/end", "/tn", updateTaskName); eerr != nil || eexit != 0 {
+		log.Debug("schtasks /end %q: exit_code=%d err=%v stderr=%q (ignored)", updateTaskName, eexit, eerr, strings.TrimSpace(estderr))
+	}
+	if err := deleteTaskIfPresent(ctx, exec, log, updateTaskName); err != nil {
+		log.Warn("%v", err)
+	}
+	if err := stopDMGProcesses(root, stopProcessesWait, log); err != nil {
+		log.Warn("stopping running DMG processes: %v", err)
+	}
+}
+
 func uninstallBootstrap(ctx context.Context, exec executor.Executor, log *progress.Logger, root string) error {
 	var errs []error
 	for _, name := range []string{taskName, logonTaskName, updateTaskName} {
