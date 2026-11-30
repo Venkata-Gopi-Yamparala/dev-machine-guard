@@ -15,9 +15,9 @@
 // firewall step installs or upgrades from the running version's copy, else
 // the seed's (Manager.BundleDirs). latest-firewall is still asked, for the
 // console's removal (action uninstall) and as the backend's go-ahead (501
-// means no install); its release fields are not used. Only test-key builds
-// can still download a firewall release (DMG_TEST_FIREWALL_DOWNLOAD=1,
-// testkeys_on.go), to test firewall builds that no DMG release carries.
+// means no install); its release fields are not used. No build downloads
+// the firewall: test-key end-to-end tests bake a test build into a test-key
+// MSI instead (DMG_TEST_FIREWALL_UNSIGNED, testkeys_on.go).
 //
 // Who calls it, and when:
 //   - Reconcile: the SYSTEM update tick (`self-update --system`), after the
@@ -39,7 +39,7 @@
 //     it orphaned on `msiexec /x`.
 //   - Every release is verified before anything on the system changes, in
 //     every environment: the signed checksum (releasesig, the release key;
-//     a missing one is a failure), the download's sha256, a zip holding only
+//     a missing one is a failure), the zip's sha256, a zip holding only
 //     the exe, its Authenticode publisher (the agent's own), and the version
 //     and build the exe reports.
 //   - Nothing here may change the caller's outcome: failures are logged and
@@ -88,7 +88,6 @@ const (
 	apiTimeout        = 30 * time.Second
 	apiAttempts       = 3
 	apiMaxBytes       = 64 << 10
-	downloadTimeout   = 3 * time.Minute
 	maxPackageBytes   = 64 << 20
 	exeVersionTimeout = 15 * time.Second
 	// installerPoll and installerWait: a tick that finds a Windows Installer
@@ -391,8 +390,7 @@ func (m *Manager) reconcile(ctx context.Context) Outcome {
 		return OutcomeFailed
 	}
 
-	download := testFirewallDownload()
-	resp, out := m.fetchLatest(ctx, !download)
+	resp, out := m.fetchLatest(ctx)
 	if resp == nil {
 		return out
 	}
@@ -410,18 +408,7 @@ func (m *Manager) reconcile(ctx context.Context) Outcome {
 		m.fail(ctx, CodeMSITooOld, "", msiWhy)
 		return OutcomeFailed
 	}
-	if !download {
-		return m.installBundle(ctx)
-	}
-	m.Logf("firewall: WARNING: test-key build with DMG_TEST_FIREWALL_DOWNLOAD=1: downloading the firewall release latest-firewall serves")
-	rel, ok := m.validate(ctx, resp)
-	if !ok {
-		return OutcomeFailed
-	}
-	if !m.verifySignature(ctx, rel) {
-		return OutcomeFailed
-	}
-	return m.installRelease(ctx, rel)
+	return m.installBundle(ctx)
 }
 
 // waitInstaller reports whether no Windows Installer transaction runs,

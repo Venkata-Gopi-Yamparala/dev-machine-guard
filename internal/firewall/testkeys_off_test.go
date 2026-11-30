@@ -11,14 +11,12 @@ import (
 	"github.com/step-security/dev-machine-guard/internal/fwpath"
 )
 
-// A release build ignores both DMG_TEST_FIREWALL_* variables: the hooks are
-// constant false, an unsigned bundle or a wrong publisher is refused, and
-// nothing is ever downloaded.
+// A release build ignores DMG_TEST_FIREWALL_UNSIGNED: the hook is constant
+// false, and an unsigned bundle or a wrong publisher is refused.
 func TestTestKeys_ReleaseBuildCannotSkip(t *testing.T) {
 	t.Setenv("DMG_TEST_FIREWALL_UNSIGNED", "1")
-	t.Setenv("DMG_TEST_FIREWALL_DOWNLOAD", "1")
-	if testkeysBuild || testFirewallUnsigned() || testFirewallDownload() {
-		t.Fatal("a release build can skip the firewall signature checks or download it")
+	if testkeysBuild || testFirewallUnsigned() {
+		t.Fatal("a release build can skip the firewall signature checks")
 	}
 	for _, tc := range []struct {
 		name   string

@@ -9,82 +9,30 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/step-security/dev-machine-guard/internal/telemetry"
 )
 
-const (
-	actionUninstall = "uninstall"
-	formatZip       = "zip"
-)
+const actionUninstall = "uninstall"
 
-// latestResponse is latest-firewall's 200 body.
+// latestResponse is latest-firewall's 200 body: only its action is used.
+// The firewall installed is always the zip bundled with this DMG version.
 type latestResponse struct {
-	Action         string     `json:"action"`
-	Version        flexString `json:"version"`
-	Build          flexString `json:"build"`
-	Checksum       string     `json:"checksum"`
-	SignedChecksum string     `json:"signed_checksum"`
-	Platform       string     `json:"platform"`
-	Arch           string     `json:"arch"`
-	Format         string     `json:"format"`
-	Asset          string     `json:"asset"`
-	DownloadURL    string     `json:"download_url"`
-	PackagesPath   string     `json:"packages_path"`
-	PackagesURL    string     `json:"packages_url"`
+	Action string `json:"action"`
 }
-
-// flexString accepts a JSON string or number (a build number sent as 42
-// reads as "42", as the loader's "$($response.build)" would).
-type flexString string
-
-func (f *flexString) UnmarshalJSON(b []byte) error {
-	var s string
-	if err := json.Unmarshal(b, &s); err == nil {
-		*f = flexString(s)
-		return nil
-	}
-	var n json.Number
-	if err := json.Unmarshal(b, &n); err != nil {
-		return err
-	}
-	*f = flexString(n.String())
-	return nil
-}
-
-// release is a validated install answer.
-type release struct {
-	Version, Build, Checksum, Signed, DownloadURL, Asset, PackagesPath, PackagesURL string
-}
-
-func (r release) String() string { return fmt.Sprintf("%s (%s)", r.Version, r.Build) }
-
-// key identifies the release in the report dedupe.
-func (r release) key() string { return r.Version + "+" + r.Build }
-
-// The loader's grammar for values that end up in paths and URLs.
-var (
-	versionRe      = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
-	buildRe        = regexp.MustCompile(`^[0-9]{1,18}$`)
-	checksumRe     = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	assetRe        = regexp.MustCompile(`^StepSecurity(OnDevice)?Firewall-[0-9A-Za-z.-]+\.zip$`)
-	packagesPathRe = regexp.MustCompile(`^on-device-firewall/[a-z]+/[0-9A-Za-z.-]+/[0-9A-Za-z.-]+$`)
-	githubURLRe    = regexp.MustCompile(`^https://github\.com/\S+$`)
-)
 
 // fetchLatest asks latest-firewall what this device should run. A nil
-// response comes with the outcome to return: not available (501, or 404 when
-// downloading; one line, no report) or failed (reported). With bundled, a
-// 404 (no build served for this arch) is not a removal, so it reads as an
-// install answer: the bundled zip needs nothing from the response.
-func (m *Manager) fetchLatest(ctx context.Context, bundled bool) (*latestResponse, Outcome) {
+// response comes with the outcome to return: not available (501; one line,
+// no report) or failed (reported). A 404 (no build served for this arch) is
+// not a removal, so it reads as an install answer: the bundled zip needs
+// nothing from the response.
+func (m *Manager) fetchLatest(ctx context.Context) (*latestResponse, Outcome) {
 	q := url.Values{}
 	q.Set("os", "windows")
 	q.Set("arch", m.Arch)
-	q.Set("format", formatZip)
+	q.Set("format", "zip")
 	if m.LagBehind > 0 || m.CooldownHours > 0 {
 		q.Set("lag_behind", fmt.Sprint(m.LagBehind))
 		q.Set("cooldown_hours", fmt.Sprint(m.CooldownHours))
@@ -111,9 +59,9 @@ attempts:
 		case err != nil:
 			lastErr = fmt.Sprintf("[%s] %v (attempt %d/%d)", telemetry.NetErrorCode(err), err, attempt, apiAttempts)
 			continue
-		case status == http.StatusNotFound && bundled:
+		case status == http.StatusNotFound:
 			return &latestResponse{Action: "install"}, ""
-		case status == http.StatusNotFound || status == http.StatusNotImplemented:
+		case status == http.StatusNotImplemented:
 			m.Logf("firewall: the on-device firewall is not available yet (latest-firewall returned HTTP %d); skipping it on this tick", status)
 			return nil, OutcomeNotAvailable
 		case status >= 500:
@@ -163,68 +111,6 @@ func (m *Manager) get(ctx context.Context, endpoint string) ([]byte, int, error)
 		return nil, 0, errors.New("latest-firewall response too large")
 	}
 	return body, resp.StatusCode, nil
-}
-
-// validate checks an install answer the way the loader does: the version,
-// build and checksum grammar, then the format, asset and packages_path
-// (filled in when the server sends none).
-func (m *Manager) validate(ctx context.Context, r *latestResponse) (release, bool) {
-	rel := release{
-		Version: string(r.Version), Build: string(r.Build), Checksum: r.Checksum,
-		Signed: r.SignedChecksum, DownloadURL: r.DownloadURL, Asset: r.Asset, PackagesPath: r.PackagesPath,
-		PackagesURL: strings.TrimSpace(r.PackagesURL),
-	}
-	if !versionRe.MatchString(rel.Version) || !buildRe.MatchString(rel.Build) || !checksumRe.MatchString(rel.Checksum) {
-		msg := fmt.Sprintf("Invalid latest-firewall response (version '%s', build '%s')", rel.Version, rel.Build)
-		m.Logf("firewall: %s", msg)
-		m.fail(ctx, CodeResponseInvalid, "", msg)
-		return release{}, false
-	}
-	if rel.Asset == "" {
-		rel.Asset = fmt.Sprintf("StepSecurityOnDeviceFirewall-%s-%s-%s.zip", rel.Version, rel.Build, m.Arch)
-	}
-	if rel.PackagesPath == "" {
-		rel.PackagesPath = fmt.Sprintf("on-device-firewall/win/%s/%s", rel.Version, rel.Asset)
-	}
-	if (r.Format != "" && r.Format != formatZip) ||
-		(r.Arch != "" && r.Arch != m.Arch) ||
-		!assetRe.MatchString(rel.Asset) ||
-		!packagesPathRe.MatchString(rel.PackagesPath) ||
-		strings.Contains(rel.PackagesPath, "..") ||
-		!strings.HasSuffix(rel.PackagesPath, "/"+rel.Asset) {
-		msg := fmt.Sprintf("Invalid latest-firewall response (format '%s', arch '%s', asset '%s', packages_path '%s')", r.Format, r.Arch, rel.Asset, rel.PackagesPath)
-		m.Logf("firewall: %s", msg)
-		m.fail(ctx, CodeResponseInvalid, rel.key(), msg)
-		return release{}, false
-	}
-	if rel.PackagesURL != "" && !validPackagesURL(rel.PackagesURL, rel.PackagesPath) {
-		msg := fmt.Sprintf("Invalid latest-firewall response (packages_url '%s')", rel.PackagesURL)
-		m.Logf("firewall: %s", msg)
-		m.fail(ctx, CodeResponseInvalid, rel.key(), msg)
-		return release{}, false
-	}
-	m.Logf("firewall: latest on-device firewall: %s", rel)
-	return rel, true
-}
-
-// validPackagesURL accepts packages_url, the mirror fallback, only as an
-// https URL with no credentials, query or fragment whose path ends in
-// "/<packages_path>" (already validated, no "..").
-//
-// The host is not pinned: each API environment, including dedicated
-// instances, has its own packages host, and the URL comes from the API this
-// agent is configured for, over TLS. What makes any download source safe is
-// the verification that follows every download, whatever its source: the
-// sha256 against the checksum signed with the release key, then the
-// Authenticode publisher and the version the exe reports. A wrong host can
-// only make the download fail.
-func validPackagesURL(raw, packagesPath string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" ||
-		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
-		return false
-	}
-	return strings.HasSuffix(u.EscapedPath(), "/"+packagesPath) && !strings.Contains(u.EscapedPath(), "..")
 }
 
 // sendRemoved tells the API the requested removal is done (lifecycle

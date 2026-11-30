@@ -11,21 +11,6 @@ import (
 	"github.com/step-security/dev-machine-guard/internal/updatestate"
 )
 
-// installRelease applies a downloaded release (test-key builds only, see
-// testFirewallDownload): nothing when the installed exe is rel and the
-// service runs it with this ConfigPath; otherwise download, verify and swap.
-func (m *Manager) installRelease(ctx context.Context, rel release) Outcome {
-	installed := m.exeVersionOf(ctx, m.exe())
-	if installed.matches(rel) && m.serviceCurrent() {
-		m.Logf("firewall: on-device firewall %s is up to date and running", rel)
-		m.clearReports()
-		return OutcomeUpToDate
-	}
-	return m.stageAndSwap(ctx, installed.String(), rel.String(), rel.key(), func(ctx context.Context) (string, string, bool) {
-		return m.stage(ctx, rel)
-	})
-}
-
 // installBundle installs or upgrades the firewall from the bundled zip, with
 // no download: nothing when the installed exe is byte for byte the zip's and
 // the service runs it with this ConfigPath; otherwise verify the zip and

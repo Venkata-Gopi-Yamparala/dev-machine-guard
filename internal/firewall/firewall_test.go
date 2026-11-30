@@ -825,47 +825,6 @@ func TestUninstall_Residue(t *testing.T) {
 	}
 }
 
-func TestValidPackagesURL(t *testing.T) {
-	pp := "on-device-firewall/win/0.2.0/StepSecurityOnDeviceFirewall-0.2.0-42-amd64.zip"
-	for _, tc := range []struct {
-		raw  string
-		want bool
-	}{
-		{"https://packages.example.com/" + pp, true},
-		{"https://cdn.example.com/mirror/" + pp, true},
-		{"http://packages.example.com/" + pp, false},
-		{"https://packages.example.com/other/" + pp + ".x", false},
-		{"https://u:p@packages.example.com/" + pp, false},
-		{"https://packages.example.com/" + pp + "?x=1", false},
-		{"https://packages.example.com/" + pp + "#f", false},
-		{"https:///" + pp, false},
-		{"https://packages.example.com/a/../" + pp, false},
-		{"", false},
-	} {
-		if got := validPackagesURL(tc.raw, pp); got != tc.want {
-			t.Errorf("validPackagesURL(%q) = %v, want %v", tc.raw, got, tc.want)
-		}
-	}
-}
-
-func TestExeVersionMatches(t *testing.T) {
-	rel := release{Version: "0.2.0-rc.5", Build: "42"}
-	for _, tc := range []struct {
-		v    *exeVersion
-		want bool
-	}{
-		{&exeVersion{"0.2.0-rc.5", "42"}, true},
-		{&exeVersion{"0.2.0", "42"}, true},
-		{&exeVersion{"0.2.0", "41"}, false},
-		{&exeVersion{"0.3.0", "42"}, false},
-		{nil, false},
-	} {
-		if got := tc.v.matches(rel); got != tc.want {
-			t.Errorf("%v.matches = %v, want %v", tc.v, got, tc.want)
-		}
-	}
-}
-
 // A tick too short for a swap stops before touching the installed firewall,
 // and reports nothing: the next tick does it.
 func TestReconcile_NoTimeForSwapLeavesInstalled(t *testing.T) {

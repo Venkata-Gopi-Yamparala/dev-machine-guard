@@ -76,9 +76,9 @@ func TestTestKeys_UnsignedOverride(t *testing.T) {
 	}
 }
 
-// DMG_TEST_FIREWALL_DOWNLOAD=1 downloads what latest-firewall serves (with
-// a warning) instead of installing the bundled zip.
-func TestTestKeys_DownloadOverride(t *testing.T) {
+// Even a test-key build never downloads the firewall: the retired
+// DMG_TEST_FIREWALL_DOWNLOAD does nothing, and the bundled zip is installed.
+func TestTestKeys_NeverDownloads(t *testing.T) {
 	t.Setenv("DMG_TEST_FIREWALL_DOWNLOAD", "1")
 	h := newHarness(t, testEndpoint)
 	h.m.WantInstall = true
@@ -87,14 +87,7 @@ func TestTestKeys_DownloadOverride(t *testing.T) {
 	if got := h.m.Reconcile(context.Background()); got != OutcomeInstalled {
 		t.Fatalf("Reconcile = %s, reports %q", got, h.reports)
 	}
-	if v := h.installedVersion(); v != "0.2.0 (42)" || h.api.assetHits() == 0 {
-		t.Errorf("installed %q with %d downloads, want the served 0.2.0", v, h.api.assetHits())
-	}
-	found := false
-	for _, l := range h.logs {
-		found = found || strings.Contains(l, "WARNING: test-key build with DMG_TEST_FIREWALL_DOWNLOAD=1")
-	}
-	if !found {
-		t.Error("no warning for the download override")
+	if v := h.installedVersion(); v != "0.1.0 (41)" || h.api.assetHits() != 0 {
+		t.Errorf("installed %q with %d downloads, want the bundled 0.1.0 and none", v, h.api.assetHits())
 	}
 }
