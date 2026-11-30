@@ -218,6 +218,16 @@ removal go through the console.
   installs nothing and leaves an installed firewall as it is; a removal
   answer still removes it. An API that does not yet serve the Windows
   firewall answers HTTP 400, so such hosts install nothing until it does.
+- **Kept running; the local off switch.** While the machine config has
+  the firewall on, the update task starts its service again when it finds
+  it stopped (each hourly tick) and reports that to the console
+  (`on_device_firewall_service_stopped`), so stopping the service is not a
+  way to turn it off. To turn it off on one device, run, as an
+  administrator:
+  `"C:\Program Files\StepSecurity\seed\<version>\stepsecurity-dev-machine-guard.exe" configure --install-on-device-firewall=false`
+  (or a repair with `INSTALLONDEVICEFIREWALL=0`). The task then leaves a
+  stopped firewall stopped and installs nothing; removing it is done from
+  the console or with `msiexec /x`.
 - **Minimum MSI.** It installs only when the installed MSI
   (`HKLM\Software\StepSecurity` `AgentVersion`) is at least the first
   firewall-aware release, because an older MSI's uninstall cannot remove the

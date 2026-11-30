@@ -138,6 +138,11 @@ const (
 	// seed's zip was installed instead. The API stores any
 	// on_device_firewall_* code as the device's firewall error.
 	CodeBundleFallback = "on_device_firewall_bundle_fallback"
+	// CodeServiceStopped is new (no loader counterpart): the installed
+	// firewall's service was found stopped (someone stopped it) and the
+	// step started it again. The API stores any on_device_firewall_* code
+	// as the device's firewall error.
+	CodeServiceStopped = "on_device_firewall_service_stopped"
 )
 
 // Outcome is what one Reconcile did.
@@ -232,8 +237,8 @@ type Manager struct {
 
 	// keepError is set by a step that reported something the console must
 	// show although the step completed (the seed's zip used in place of
-	// the confirmed version's): that tick does not report the firewall
-	// recovered.
+	// the confirmed version's, the service found stopped): that tick does
+	// not report the firewall recovered.
 	keepError bool
 
 	Sys System

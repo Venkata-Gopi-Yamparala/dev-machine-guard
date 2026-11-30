@@ -28,10 +28,15 @@ func (m *Manager) installBundle(ctx context.Context) Outcome {
 		m.noteSeedFallback(ctx, m.BundleDirs[0], zip)
 	}
 	if want, err := zipExeSHA256(zip); err == nil {
-		if got, err := updatestate.FileSHA256(m.exe()); err == nil && got == want && m.serviceCurrent() {
-			m.Logf("firewall: the on-device firewall in %s is installed and running", zip)
-			m.clearReports()
-			return OutcomeUpToDate
+		if got, err := updatestate.FileSHA256(m.exe()); err == nil && got == want {
+			if m.serviceCurrent() {
+				m.Logf("firewall: the on-device firewall in %s is installed and running", zip)
+				m.clearReports()
+				return OutcomeUpToDate
+			}
+			if m.restartStopped(ctx) {
+				return OutcomeInstalled
+			}
 		}
 	}
 	key, _ := updatestate.FileSHA256(zip)
@@ -63,6 +68,9 @@ func (m *Manager) keepNewer(ctx context.Context, installed, bundled *exeVersion)
 	if m.serviceCurrent() {
 		m.clearReports()
 		return OutcomeUpToDate
+	}
+	if m.restartStopped(ctx) {
+		return OutcomeInstalled
 	}
 	if out, code, err := m.runExe(ctx, m.exe(), "install", "--config", m.ConfigPath); err != nil || code != 0 {
 		msg := fmt.Sprintf("%s install failed for the installed %s (exit %d): %s", m.exe(), installed, code, out)
@@ -257,9 +265,12 @@ func (m *Manager) runExe(ctx context.Context, exe string, args ...string) (out s
 // a match). A config path that moved needs `install` again.
 func (m *Manager) serviceCurrent() bool {
 	st, err := m.Sys.Service.Status()
-	if err != nil || !st.Exists || !st.Running {
-		return false
-	}
+	return err == nil && st.Exists && st.Running && m.serviceRuns(st)
+}
+
+// serviceRuns reports whether the service's command line is the installed
+// exe's `run ... --config <ConfigPath>`, running or not.
+func (m *Manager) serviceRuns(st ServiceStatus) bool {
 	args := splitCommandLine(st.BinaryPath)
 	if len(args) < 2 || !samePath(args[0], m.exe()) || args[1] != "run" {
 		return false
@@ -275,6 +286,30 @@ func (m *Manager) serviceCurrent() bool {
 		}
 	}
 	return config != "" && samePath(config, m.ConfigPath)
+}
+
+// restartStopped starts the firewall's service again when it is set up
+// for the installed exe and this ConfigPath but found stopped (someone
+// stopped it), and reports that to the console
+// (on_device_firewall_service_stopped). While install_on_device_firewall
+// is on, the firewall is kept running; `configure
+// --install-on-device-firewall=false` is the local off switch. False when
+// the service is not in that state or does not start: the caller then
+// installs it again.
+func (m *Manager) restartStopped(ctx context.Context) bool {
+	st, err := m.Sys.Service.Status()
+	if err != nil || !st.Exists || !st.Stopped || !m.serviceRuns(st) {
+		return false
+	}
+	if err := m.Sys.Service.Start(); err != nil {
+		m.Logf("firewall: the on-device firewall service was found stopped and did not start (%v); installing it again", err)
+		return false
+	}
+	msg := fmt.Sprintf("The on-device firewall service %s was found stopped and was started again; to turn the firewall off on this device, run `configure --install-on-device-firewall=false` as an administrator", ServiceName)
+	m.Logf("firewall: %s", msg)
+	m.keepError = true
+	m.fail(ctx, CodeServiceStopped, "", msg)
+	return true
 }
 
 // samePath compares two Windows paths, case-insensitively, after cleaning.

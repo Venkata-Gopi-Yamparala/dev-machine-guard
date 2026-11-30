@@ -564,7 +564,7 @@ func TestReconcile_SeedFallbackIsLoggedAndReported(t *testing.T) {
 
 // The firewall is never replaced by an older build (version, then build),
 // whoever installed it (a later DMG version before a DMG rollback, or the
-// loader): it is kept, and set up again when its service is not running it.
+// loader): it is kept, and its stopped service is started (and reported).
 // A newer or unreadable installed build does not block an install.
 func TestReconcile_NeverInstallsOlder(t *testing.T) {
 	for _, tc := range []struct {
@@ -602,8 +602,69 @@ func TestReconcile_NeverInstallsOlder(t *testing.T) {
 			if !h.m.serviceCurrent() {
 				t.Errorf("service not running the installed exe: %+v", h.svc)
 			}
-			h.wantReports()
+			if tc.svcCurrent {
+				h.wantReports()
+			} else {
+				h.wantReports(CodeServiceStopped)
+			}
 			h.wantNoStaging()
 		})
 	}
+}
+
+// A firewall service found stopped while install_on_device_firewall is on
+// is started again and reported (on_device_firewall_service_stopped); that
+// tick does not report the firewall recovered, so the console shows it
+// until a tick finds it running. With the setting off (the local off
+// switch), a stopped firewall is left stopped.
+func TestReconcile_RestartsStoppedService(t *testing.T) {
+	h := newHarness(t, testEndpoint)
+	h.m.WantInstall = true
+	h.bundle(0, "0.2.0", "42", false)
+	if got := h.m.Reconcile(context.Background()); got != OutcomeInstalled {
+		t.Fatalf("install: Reconcile = %s", got)
+	}
+	must(t, os.WriteFile(filepath.Join(h.m.StateDir, errorReportedFile), nil, 0o600))
+	h.svc.running, h.svc.stopped = false, true
+	installs := countInstalls(h.runs)
+	m := *h.m
+	if got := m.Reconcile(context.Background()); got != OutcomeInstalled {
+		t.Fatalf("stopped: Reconcile = %s", got)
+	}
+	if !h.svc.running || countInstalls(h.runs) != installs {
+		t.Errorf("service %+v, installs %d -> %d: want it started, not installed again", h.svc, installs, countInstalls(h.runs))
+	}
+	h.wantReports(CodeServiceStopped)
+	if len(h.api.events) != 0 {
+		t.Errorf("reported recovered on the tick that found it stopped: %v", h.api.events)
+	}
+	m = *h.m
+	if got := m.Reconcile(context.Background()); got != OutcomeUpToDate {
+		t.Fatalf("running: Reconcile = %s", got)
+	}
+	if len(h.api.events) != 1 || h.api.events[0] != "succeeded" {
+		t.Errorf("events %v, want succeeded once it runs", h.api.events)
+	}
+
+	// Off: left stopped, nothing reported.
+	h2 := newHarness(t, testEndpoint)
+	h2.installed("0.2.0", "42")
+	h2.svc.running, h2.svc.stopped = false, true
+	if got := h2.m.Reconcile(context.Background()); got != OutcomeNothing {
+		t.Fatalf("off: Reconcile = %s", got)
+	}
+	if h2.svc.running {
+		t.Error("restarted a firewall turned off locally")
+	}
+	h2.wantReports()
+}
+
+func countInstalls(runs []string) int {
+	n := 0
+	for _, r := range runs {
+		if strings.Contains(r, " install --config") {
+			n++
+		}
+	}
+	return n
 }

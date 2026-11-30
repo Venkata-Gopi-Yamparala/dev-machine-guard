@@ -604,6 +604,15 @@ devices then switch down at their next check, through the same verified
 path. A version that crashed or failed its self-test on a device is
 never installed on it again; a fix ships as a new version.
 
+**Someone stopped the on-device firewall service, and it came back. Why?**
+On a device whose machine config has the on-device firewall on, the
+hourly update task starts its service again and reports it to the console
+(`on_device_firewall_service_stopped`). To turn the firewall off on one
+device, run `stepsecurity-dev-machine-guard.exe configure
+--install-on-device-firewall=false` as an administrator (or repair the MSI
+with `INSTALLONDEVICEFIREWALL=0`); the task then leaves it stopped. Remove
+it from the console or with `msiexec /x`.
+
 **What if SCCM repairs the app during an update or a scan?**
 The repair stops Dev Machine Guard first, then finishes normally, without
 a reboot, and keeps the current version. An interrupted update continues
