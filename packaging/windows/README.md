@@ -228,6 +228,11 @@ removal go through the console.
   (or a repair with `INSTALLONDEVICEFIREWALL=0`). The task then leaves a
   stopped firewall stopped and installs nothing; removing it is done from
   the console or with `msiexec /x`.
+- **The lock.** Installs, upgrades and removals take the machine-wide
+  `Global\StepSecurityOnDeviceFirewall` mutex (the loader's too), which only
+  SYSTEM and administrators can open. A tick that finds it held skips the
+  firewall; a lock held on every tick for a day is reported
+  (`on_device_firewall_lock_busy`).
 - **Minimum MSI.** It installs only when the installed MSI
   (`HKLM\Software\StepSecurity` `AgentVersion`) is at least the first
   firewall-aware release, because an older MSI's uninstall cannot remove the

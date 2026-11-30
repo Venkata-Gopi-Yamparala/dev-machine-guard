@@ -148,6 +148,9 @@ const (
 	// step started it again. The API stores any on_device_firewall_* code
 	// as the device's firewall error.
 	CodeServiceStopped = "on_device_firewall_service_stopped"
+	// CodeLockBusy is new (no loader counterpart): the firewall lock was
+	// held by another process on every tick for a day (lockBusyReportAfter).
+	CodeLockBusy = "on_device_firewall_lock_busy"
 )
 
 // Outcome is what one Reconcile did.
@@ -388,9 +391,11 @@ func (m *Manager) reconcile(ctx context.Context) Outcome {
 	release, err := m.Sys.Lock()
 	if err != nil {
 		m.Logf("firewall: another run is installing or removing the on-device firewall (%v); skipping it on this tick", err)
+		m.noteLockBusy(ctx, err)
 		return OutcomeBusy
 	}
 	defer release()
+	m.clearLockBusy()
 	m.recoverSwap()
 
 	msiOK, msiWhy := m.msiAllowsInstall()

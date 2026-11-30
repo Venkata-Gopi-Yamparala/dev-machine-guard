@@ -3,6 +3,7 @@ package firewall
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -124,5 +125,47 @@ func (m *Manager) saveReports(st reportState) {
 	_ = os.Remove(dst) // Windows Rename won't overwrite
 	if os.Rename(tmp.Name(), dst) != nil {
 		_ = os.Remove(tmp.Name())
+	}
+}
+
+// lockBusyFile, in StateDir, holds when the firewall step first found the
+// firewall lock held by another process, for as long as it stays held.
+const lockBusyFile = "firewall-lock-busy-since"
+
+// lockBusyReportAfter is how long the lock may stay held across ticks
+// before it is reported: another installer holds it for minutes, so a day
+// means something holds it and never lets go.
+const lockBusyReportAfter = 24 * time.Hour
+
+// noteLockBusy records that the lock was held on this tick, and reports it
+// (on_device_firewall_lock_busy) once it has been held on every tick for
+// lockBusyReportAfter.
+func (m *Manager) noteLockBusy(ctx context.Context, lockErr error) {
+	if m.StateDir == "" {
+		return
+	}
+	p := filepath.Join(m.StateDir, lockBusyFile)
+	now := m.Now()
+	since := now
+	if b, err := os.ReadFile(p); err == nil { // #nosec G304 -- protected state dir
+		if t, err := time.Parse(time.RFC3339, string(b)); err == nil && !t.After(now) {
+			since = t
+		}
+	}
+	if since.Equal(now) {
+		_ = os.WriteFile(p, []byte(now.UTC().Format(time.RFC3339)), 0o600) // #nosec G306 -- protected state dir
+		return
+	}
+	if held := now.Sub(since); held >= lockBusyReportAfter {
+		msg := fmt.Sprintf("The on-device firewall lock (Global\\%s) has been held by another process on every update tick for %s (%v); the firewall is not installed, upgraded or removed until it is released", MutexName, held.Round(time.Hour), lockErr)
+		m.Logf("firewall: %s", msg)
+		m.fail(ctx, CodeLockBusy, "", msg)
+	}
+}
+
+// clearLockBusy ends a busy period: the lock was taken.
+func (m *Manager) clearLockBusy() {
+	if m.StateDir != "" {
+		_ = os.Remove(filepath.Join(m.StateDir, lockBusyFile))
 	}
 }

@@ -926,3 +926,37 @@ type failingTransport struct{}
 func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("connection refused")
 }
+
+// A firewall lock held by another process on every tick is reported once
+// it has been held for a day (and then at most daily); taking it ends the
+// busy period, so a later short hold starts counting again.
+func TestReconcile_LockBusyForADayIsReported(t *testing.T) {
+	h := newHarness(t, testEndpoint)
+	h.m.WantInstall = true
+	h.bundle(0, "0.2.0", "42", false)
+	h.lockHeld = true
+	tick := func(want Outcome) {
+		t.Helper()
+		if got := h.m.Reconcile(context.Background()); got != want {
+			t.Fatalf("Reconcile = %s, want %s", got, want)
+		}
+		h.now = h.now.Add(time.Hour)
+	}
+	for i := 0; i < 24; i++ {
+		tick(OutcomeBusy)
+	}
+	h.wantReports()
+	tick(OutcomeBusy)
+	h.wantReports(CodeLockBusy)
+	tick(OutcomeBusy)
+	h.wantReports(CodeLockBusy) // daily dedupe
+
+	h.lockHeld = false
+	tick(OutcomeInstalled)
+	h.reports = nil
+	h.lockHeld = true
+	for i := 0; i < 23; i++ {
+		tick(OutcomeBusy)
+	}
+	h.wantReports()
+}
