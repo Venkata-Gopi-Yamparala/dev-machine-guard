@@ -69,6 +69,26 @@ type fakeService struct {
 	stuck                    bool // Stop does nothing
 	deleteFails              bool
 	stops, starts, deletes   int
+	// persist, when set, is a file the state is saved to on every change
+	// (the swap kill matrix's subprocess ticks share the service).
+	persist string
+}
+
+type fakeServiceState struct {
+	Exists, Running, Stopped bool
+	BinPath                  string
+}
+
+// savedLocked writes the state to persist; s.mu is held.
+func (s *fakeService) savedLocked() {
+	if s.persist == "" {
+		return
+	}
+	b, _ := json.Marshal(fakeServiceState{s.exists, s.running, s.stopped, s.binPath})
+	tmp := s.persist + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, s.persist)
+	}
 }
 
 func (s *fakeService) Status() (ServiceStatus, error) {
@@ -84,6 +104,7 @@ func (s *fakeService) Stop() error {
 	if !s.stuck {
 		s.running, s.stopped = false, true
 	}
+	s.savedLocked()
 	return nil
 }
 
@@ -94,6 +115,7 @@ func (s *fakeService) Start() error {
 	if s.exists {
 		s.running, s.stopped = true, false
 	}
+	s.savedLocked()
 	return nil
 }
 
@@ -105,6 +127,7 @@ func (s *fakeService) Delete() error {
 		return errors.New("access denied")
 	}
 	s.exists = false
+	s.savedLocked()
 	return nil
 }
 
@@ -240,7 +263,12 @@ func (h *harness) bundleFiles(i int, zip []byte, sum, sig string) {
 
 func newHarness(t *testing.T, endpoint string) *harness {
 	t.Helper()
-	root := t.TempDir()
+	return newHarnessAt(t, endpoint, t.TempDir())
+}
+
+// newHarnessAt is newHarness on the install under root.
+func newHarnessAt(t *testing.T, endpoint, root string) *harness {
+	t.Helper()
 	h := &harness{
 		t: t, svc: &fakeService{}, api: &fakeAPI{files: map[string][]byte{}},
 		now: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC), msi: FirstFirewallMSIVersion, elevated: true,
@@ -334,11 +362,13 @@ func (h *harness) run(_ context.Context, _ time.Duration, name string, args ...s
 		h.svc.mu.Lock()
 		h.svc.exists, h.svc.running, h.svc.stopped = true, true, false
 		h.svc.binPath = fmt.Sprintf(`"%s" run --config "%s"`, name, args[2])
+		h.svc.savedLocked()
 		h.svc.mu.Unlock()
 		return "installed", "", 0, nil
 	case "uninstall":
 		h.svc.mu.Lock()
 		h.svc.exists, h.svc.running = false, false
+		h.svc.savedLocked()
 		h.svc.mu.Unlock()
 		return "", "", 0, nil
 	}

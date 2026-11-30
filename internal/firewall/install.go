@@ -31,10 +31,13 @@ func (m *Manager) installBundle(ctx context.Context) Outcome {
 		if got, err := updatestate.FileSHA256(m.exe()); err == nil && got == want {
 			if m.serviceCurrent() {
 				m.Logf("firewall: the on-device firewall in %s is installed and running", zip)
+				m.confirmed()
 				m.clearReports()
 				return OutcomeUpToDate
 			}
-			if m.restartStopped(ctx) {
+			// With a .old beside it, the exe's install never completed
+			// (a swap cut off): install it again rather than start it.
+			if !fileExists(m.exe()+".old") && m.restartStopped(ctx) {
 				return OutcomeInstalled
 			}
 		}
@@ -66,6 +69,7 @@ func (m *Manager) installBundle(ctx context.Context) Outcome {
 func (m *Manager) keepNewer(ctx context.Context, installed, bundled *exeVersion) Outcome {
 	m.Logf("firewall: the installed on-device firewall %s is newer than the bundled %s; keeping it", installed, bundled)
 	if m.serviceCurrent() {
+		m.confirmed()
 		m.clearReports()
 		return OutcomeUpToDate
 	}
@@ -129,9 +133,12 @@ func (m *Manager) findBundle() string {
 // service (at most stopTimeout), keep the old exe (.old), move the new one in
 // and run its `install --config <ConfigPath>`, which registers (or updates)
 // and starts the service. When that fails the old exe comes back and is
-// installed again. The loader's Install-OnDeviceFirewall. The swap, once
-// started, runs to its end on its own budget: an install cancelled half-way
-// would leave the service stopped.
+// installed again. .old is removed only once the new exe's install
+// succeeds, so a swap cut off at any point (recoverSwap, the FW.*
+// checkpoints and the swap kill matrix) still has the previous exe to go
+// back to. The loader's Install-OnDeviceFirewall. The swap, once started,
+// runs to its end on its own budget: an install cancelled half-way would
+// leave the service stopped.
 func (m *Manager) stageAndSwap(ctx context.Context, from, to, key string, stage func(context.Context) (exe, dir string, ok bool)) Outcome {
 	stageCtx := ctx
 	if dl, has := ctx.Deadline(); has {
@@ -168,6 +175,12 @@ func (m *Manager) stageAndSwap(ctx context.Context, from, to, key string, stage 
 		return OutcomeFailed
 	}
 
+	if err := checkpoint("FW.next-copied"); err != nil {
+		_ = os.Remove(next)
+		m.appInstallFailed(ctx, key, err.Error())
+		return OutcomeFailed
+	}
+
 	st, _ := m.Sys.Service.Status()
 	hadService := st.Exists
 	if hadService {
@@ -183,15 +196,30 @@ func (m *Manager) stageAndSwap(ctx context.Context, from, to, key string, stage 
 		}
 	}
 
-	// Renames in one dir, so the exe is never left half copied.
-	hasOld := false
-	_ = os.Remove(old)
+	// Renames in one dir, so the exe is never left half copied. .old is the
+	// last exe whose install completed: it is removed only once the new
+	// one's install succeeds. A .old that is still there beside an exe
+	// means an earlier swap was cut off after the new exe went in, before
+	// its install completed: that exe is unconfirmed, so .old is kept and
+	// the unconfirmed exe is replaced.
+	hasOld := fileExists(old)
 	err := func() error {
-		if fileExists(exe) {
+		if err := checkpoint("FW.stopped"); err != nil {
+			return err
+		}
+		switch {
+		case hasOld:
+			if err := os.Remove(exe); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		case fileExists(exe):
 			if err := os.Rename(exe, old); err != nil {
 				return err
 			}
 			hasOld = true
+		}
+		if err := checkpoint("FW.old-kept"); err != nil {
+			return err
 		}
 		return os.Rename(next, exe)
 	}()
@@ -207,24 +235,66 @@ func (m *Manager) stageAndSwap(ctx context.Context, from, to, key string, stage 
 		return OutcomeFailed
 	}
 
-	if out, code, ierr := m.runExe(ctx, exe, "install", "--config", m.ConfigPath); ierr != nil || code != 0 {
+	out, code, ierr := "", 0, checkpoint("FW.installing")
+	if ierr == nil {
+		out, code, ierr = m.runExe(ctx, exe, "install", "--config", m.ConfigPath)
+	}
+	if ierr != nil || code != 0 {
 		rolledBack := "no previous version"
 		if hasOld {
 			m.Logf("firewall: the on-device firewall's install failed (exit %d); restoring the previous version", code)
 			rolledBack = m.rollback(ctx, exe, old)
+		}
+		if out == "" && ierr != nil {
+			out = ierr.Error()
 		}
 		msg := fmt.Sprintf("%s install failed for %s (exit %d): %s (%s)", exe, to, code, out, rolledBack)
 		m.Logf("firewall: failed to install the on-device firewall service: %s", msg)
 		m.fail(ctx, CodeServiceInstallFailed, key, msg)
 		return OutcomeFailed
 	}
-	// Best effort: a leftover is removed by the next upgrade.
+	_ = checkpoint("FW.installed")
+	// The new exe is confirmed: the previous one can go. Best effort: a
+	// leftover is removed by the next upgrade.
 	if hasOld {
 		_ = os.Remove(old)
 	}
 	m.Logf("firewall: on-device firewall %s installed and started", to)
 	m.clearReports()
 	return OutcomeInstalled
+}
+
+// confirmed drops a .old left beside an exe its service runs (a swap whose
+// best-effort removal of .old failed): the running exe is the confirmed
+// one, and a later swap must not take the stale .old for it.
+func (m *Manager) confirmed() {
+	_ = os.Remove(m.exe() + ".old")
+}
+
+// recoverSwap repairs what a swap cut off half-way left (the process killed
+// or the machine powered off between its renames): an install dir with a
+// .old but no exe gets the .old back, so the firewall's own `uninstall`
+// can run and a failed upgrade can still roll back; a leftover .next is
+// removed, and so are staging dirs a killed step left in StateDir (nothing
+// else stages while the lock is held). Called with the firewall lock held.
+func (m *Manager) recoverSwap() {
+	if m.StateDir != "" {
+		if leftovers, err := filepath.Glob(filepath.Join(m.StateDir, "fw-staging-*")); err == nil {
+			for _, d := range leftovers {
+				_ = os.RemoveAll(d)
+			}
+		}
+	}
+	exe := m.exe()
+	old, next := exe+".old", exe+".next"
+	if !fileExists(exe) && fileExists(old) {
+		if err := os.Rename(old, exe); err != nil {
+			m.Logf("firewall: restoring %s from an interrupted upgrade: %v", exe, err)
+		} else {
+			m.Logf("firewall: restored %s from an interrupted upgrade", exe)
+		}
+	}
+	_ = os.Remove(next)
 }
 
 func (m *Manager) appInstallFailed(ctx context.Context, key, msg string) {

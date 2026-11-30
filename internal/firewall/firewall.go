@@ -57,10 +57,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/step-security/dev-machine-guard/internal/faultinject"
 	"github.com/step-security/dev-machine-guard/internal/fwpath"
 	"github.com/step-security/dev-machine-guard/internal/releasesig"
 	"github.com/step-security/dev-machine-guard/internal/updatestate"
 )
+
+// checkpoint is faultinject.Point (the swap's fault checkpoints, FW.*); a
+// no-op outside selfupdate_faults builds.
+var checkpoint = faultinject.Point
 
 // FirstFirewallMSIVersion is the first MSI whose agent removes the firewall on
 // `msiexec /x` (its seed agent has Uninstall). The agent installs the firewall
@@ -386,6 +391,7 @@ func (m *Manager) reconcile(ctx context.Context) Outcome {
 		return OutcomeBusy
 	}
 	defer release()
+	m.recoverSwap()
 
 	msiOK, msiWhy := m.msiAllowsInstall()
 	if m.WantInstall && !present && !msiOK {
@@ -476,6 +482,9 @@ func (m *Manager) Uninstall(ctx context.Context) (left []string, release func())
 		return nil, release
 	}
 	m.Logf("firewall: removing the on-device firewall...")
+	if lockErr == nil {
+		m.recoverSwap()
+	}
 	if lockErr != nil {
 		left = []string{"on-device firewall (another run held its lock)"}
 	} else {
