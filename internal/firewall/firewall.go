@@ -14,8 +14,8 @@
 // hosts with install_on_device_firewall on (selfupdate Client.Firewall). The
 // firewall step installs or upgrades from the running version's copy, else
 // the seed's (Manager.BundleDirs). latest-firewall is still asked, for the
-// console's removal (action uninstall) and as the backend's go-ahead (501
-// means no install); its release fields are not used. No build downloads
+// console's removal (action uninstall) and as the backend's go-ahead (only a
+// 200 with action install installs); its release fields are not used. No build downloads
 // the firewall: test-key end-to-end tests bake a test build into a test-key
 // MSI instead (DMG_TEST_FIREWALL_UNSIGNED, testkeys_on.go).
 //
@@ -146,7 +146,7 @@ type Outcome string
 const (
 	OutcomeNothing      Outcome = "nothing"       // not asked for, not present
 	OutcomeBusy         Outcome = "busy"          // msiexec running or another run holds the lock
-	OutcomeNotAvailable Outcome = "not_available" // latest-firewall 404/501
+	OutcomeNotAvailable Outcome = "not_available" // latest-firewall 400/404/501
 	OutcomeUpToDate     Outcome = "up_to_date"
 	OutcomeInstalled    Outcome = "installed"
 	OutcomeRemoved      Outcome = "removed"

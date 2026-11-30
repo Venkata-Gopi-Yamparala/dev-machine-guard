@@ -660,27 +660,74 @@ func TestReconcile_MSITooOldDoesNotUpgradePresent(t *testing.T) {
 	h.wantReports(CodeMSITooOld)
 }
 
-func TestReconcile_NotAvailable(t *testing.T) {
-	// 501: the backend's no (the firewall is not released in this
-	// environment): nothing installed, nothing reported.
+// latest-firewall fails closed: only a 200 with action install installs.
+// 400 (what an API that does not serve Windows answers), 404 and 501 mean
+// the backend does not serve the Windows firewall: nothing installed,
+// nothing reported. Anything else (another status, a network error, a body
+// with no or an unknown action) installs nothing either, and is reported.
+func TestReconcile_FailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   any
+		want   Outcome
+		code   string
+	}{
+		{"400", 400, nil, OutcomeNotAvailable, ""},
+		{"404", 404, nil, OutcomeNotAvailable, ""},
+		{"501", 501, nil, OutcomeNotAvailable, ""},
+		{"403", 403, nil, OutcomeFailed, CodeAPIFailed},
+		{"503", 503, nil, OutcomeFailed, CodeAPIFailed},
+		{"200 without an action", 200, map[string]any{"platform": "windows"}, OutcomeFailed, CodeResponseInvalid},
+		{"200 with another action", 200, map[string]any{"action": "upgrade"}, OutcomeFailed, CodeResponseInvalid},
+		{"200 not json", 200, "<html>", OutcomeFailed, CodeResponseInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, testEndpoint)
+			h.m.WantInstall = true
+			h.bundle(0, "0.2.0", "42", false)
+			h.api.latest = func() (int, any) { return tc.status, tc.body }
+			if got := h.m.Reconcile(context.Background()); got != tc.want {
+				t.Fatalf("Reconcile = %s, want %s (reports %q)", got, tc.want, h.reports)
+			}
+			if fileExists(h.m.exe()) || h.svc.exists {
+				t.Error("installed without an explicit install answer")
+			}
+			if tc.code == "" {
+				h.wantReports()
+			} else {
+				h.wantReports(tc.code)
+			}
+		})
+	}
+	// A network error: nothing installed, reported.
+	h := newHarness(t, testEndpoint)
+	h.m.HTTP = &http.Client{Transport: failingTransport{}}
+	h.m.WantInstall = true
+	h.bundle(0, "0.2.0", "42", false)
+	if got := h.m.Reconcile(context.Background()); got != OutcomeFailed || fileExists(h.m.exe()) {
+		t.Fatalf("network error: Reconcile = %s, installed %v", got, fileExists(h.m.exe()))
+	}
+	h.wantReports(CodeAPIFailed)
+}
+
+// A firewall that is installed stays as it is while the backend serves no
+// answer; a 200 uninstall still removes it.
+func TestReconcile_FailsClosedKeepsInstalled(t *testing.T) {
 	h := newHarness(t, testEndpoint)
 	h.m.WantInstall = true
+	h.installed("0.1.0", "41")
 	h.bundle(0, "0.2.0", "42", false)
-	h.api.latest = func() (int, any) { return 501, nil }
+	h.api.latest = func() (int, any) { return 400, nil }
 	if got := h.m.Reconcile(context.Background()); got != OutcomeNotAvailable {
-		t.Fatalf("501: Reconcile = %s", got)
+		t.Fatalf("Reconcile = %s", got)
 	}
-	if h.api.latestHits != 1 || len(h.reports) != 0 || fileExists(h.m.exe()) {
-		t.Errorf("501: hits %d, reports %v, installed %v", h.api.latestHits, h.reports, fileExists(h.m.exe()))
+	if v := h.installedVersion(); v != "0.1.0 (41)" {
+		t.Errorf("installed %q, want 0.1.0 (41) untouched", v)
 	}
-	// 404 (no build served for this arch) is not a removal: the bundled zip
-	// needs nothing from the response, so it is installed.
-	h = newHarness(t, testEndpoint)
-	h.m.WantInstall = true
-	h.bundle(0, "0.2.0", "42", false)
-	h.api.latest = func() (int, any) { return 404, nil }
-	if got := h.m.Reconcile(context.Background()); got != OutcomeInstalled {
-		t.Fatalf("404: Reconcile = %s, reports %q", got, h.reports)
+	h.api.latest = func() (int, any) { return 200, map[string]any{"action": "uninstall"} }
+	if got := h.m.Reconcile(context.Background()); got != OutcomeRemoved {
+		t.Fatalf("uninstall: Reconcile = %s", got)
 	}
 }
 
@@ -842,4 +889,10 @@ func TestReconcile_NoTimeForSwapLeavesInstalled(t *testing.T) {
 	}
 	h.wantReports()
 	h.wantNoStaging()
+}
+
+type failingTransport struct{}
+
+func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("connection refused")
 }

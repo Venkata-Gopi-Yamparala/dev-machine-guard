@@ -205,8 +205,13 @@ removal go through the console.
   MSI with `INSTALLONDEVICEFIREWALL=1` (an upgrade, or a repair of the
   current MSI), not an older MSI.
 - **The API.** The agent still asks the API (`latest-firewall`) on each
-  update tick, for a removal requested in the console; that call downloads
-  nothing.
+  update tick, for a removal requested in the console and for the go-ahead
+  to install; that call downloads nothing. It fails closed: the firewall is
+  installed or upgraded only on an explicit answer to install it. Any other
+  answer (the API not serving the Windows firewall, an error, no network)
+  installs nothing and leaves an installed firewall as it is; a removal
+  answer still removes it. An API that does not yet serve the Windows
+  firewall answers HTTP 400, so such hosts install nothing until it does.
 - **Minimum MSI.** It installs only when the installed MSI
   (`HKLM\Software\StepSecurity` `AgentVersion`) is at least the first
   firewall-aware release, because an older MSI's uninstall cannot remove the

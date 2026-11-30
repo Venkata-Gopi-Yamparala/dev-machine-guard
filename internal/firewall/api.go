@@ -15,7 +15,10 @@ import (
 	"github.com/step-security/dev-machine-guard/internal/telemetry"
 )
 
-const actionUninstall = "uninstall"
+const (
+	actionInstall   = "install"
+	actionUninstall = "uninstall"
+)
 
 // latestResponse is latest-firewall's 200 body: only its action is used.
 // The firewall installed is always the zip bundled with this DMG version.
@@ -23,11 +26,12 @@ type latestResponse struct {
 	Action string `json:"action"`
 }
 
-// fetchLatest asks latest-firewall what this device should run. A nil
-// response comes with the outcome to return: not available (501; one line,
-// no report) or failed (reported). A 404 (no build served for this arch) is
-// not a removal, so it reads as an install answer: the bundled zip needs
-// nothing from the response.
+// fetchLatest asks latest-firewall what this device should run. It fails
+// closed: only an explicit 200 answer is acted on (its action, install or
+// uninstall). A nil response comes with the outcome to return: not
+// available (400, 404 or 501: the backend does not serve the Windows
+// firewall here; one line, no report) or failed (any other status, a
+// network error or an unreadable body; reported). Neither installs.
 func (m *Manager) fetchLatest(ctx context.Context) (*latestResponse, Outcome) {
 	q := url.Values{}
 	q.Set("os", "windows")
@@ -59,9 +63,7 @@ attempts:
 		case err != nil:
 			lastErr = fmt.Sprintf("[%s] %v (attempt %d/%d)", telemetry.NetErrorCode(err), err, attempt, apiAttempts)
 			continue
-		case status == http.StatusNotFound:
-			return &latestResponse{Action: "install"}, ""
-		case status == http.StatusNotImplemented:
+		case status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusNotImplemented:
 			m.Logf("firewall: the on-device firewall is not available yet (latest-firewall returned HTTP %d); skipping it on this tick", status)
 			return nil, OutcomeNotAvailable
 		case status >= 500:
@@ -75,6 +77,12 @@ attempts:
 		var resp latestResponse
 		if err := json.Unmarshal(body, &resp); err != nil {
 			msg := fmt.Sprintf("Invalid latest-firewall response: %v", err)
+			m.Logf("firewall: %s", msg)
+			m.fail(ctx, CodeResponseInvalid, "", msg)
+			return nil, OutcomeFailed
+		}
+		if resp.Action != actionInstall && resp.Action != actionUninstall {
+			msg := fmt.Sprintf("Invalid latest-firewall response: action %q", resp.Action)
 			m.Logf("firewall: %s", msg)
 			m.fail(ctx, CodeResponseInvalid, "", msg)
 			return nil, OutcomeFailed
