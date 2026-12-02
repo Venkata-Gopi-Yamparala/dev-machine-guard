@@ -162,6 +162,18 @@ removal go through the console.
   a PR that changes that file (test the script with
   `pwsh packaging/windows/tests/Test-GetPinnedFirewall.ps1`). The MSI never
   installs the service itself: the agent verifies and installs it.
+- **Test MSIs with an int firewall build (tests only).**
+  `Get-PinnedFirewall.ps1 -Source int -Tag <v<x.y.z>-int.<n>-win|latest-int>`
+  fetches a signed int build from
+  `step-integration-tests/on-device-firewall-releases-int` instead of the pin
+  file, so integration tests can build an MSI carrying a firewall that no
+  prod release has yet. It accepts prereleases and a missing `.sha256.sig`
+  and keeps every other check (tag form, one zip per arch of the tag's
+  version and build, the `.sha256`, which it verifies). It refuses to run in
+  `release.yml`, `publish-release.yml` and `publish-prerelease.yml`, which
+  never pass `-Source`. Such an MSI installs the firewall only from a
+  test-key agent build (`-tags selfupdate_testkeys`) on a host with the
+  machine environment variable `DMG_TEST_FIREWALL_UNSIGNED=1`.
 - **An MSI without the firewall.** On an MSI built with no firewall pinned,
   `INSTALLONDEVICEFIREWALL=1` is a no-op: nothing is remembered,
   `install_on_device_firewall` is not turned on, and the verbose install
