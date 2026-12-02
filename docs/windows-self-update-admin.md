@@ -58,7 +58,10 @@ machine account, not just for logged-in users (HTTPS, port 443):
 | Your mirror, if configured | Only when the GitHub download fails (see [Download mirror](#download-mirror-optional)) |
 
 Each update downloads three files: the agent, the launcher and the Linux
-agent used for WSL scans (about 30 MB together).
+agent used for WSL scans (about 30 MB together). On a host that runs the
+on-device firewall (MSI property `INSTALLONDEVICEFIREWALL=1`) a release that
+carries the firewall adds a fourth, the firewall zip (about 3 MB), from the
+same places; it is copied from the running version when unchanged.
 
 ### TLS inspection
 
@@ -156,7 +159,9 @@ Mirror the three files for each version and architecture you run:
 `stepsecurity-dev-machine-guard-<version>-windows_<arch>.exe`,
 `stepsecurity-dev-machine-guard-task-<version>-windows_<arch>.exe` and
 `stepsecurity-dev-machine-guard-<version>-linux_<arch>`, where `<arch>`
-is `amd64` or `arm64`. The URL must be `https://`, with no user name,
+is `amd64` or `arm64`. Hosts that run the on-device firewall also fetch
+`stepsecurity-ondevice-firewall-<version>-windows_<arch>.zip` for releases
+that carry it; mirror it too if you run the firewall. The URL must be `https://`, with no user name,
 password, query or fragment. The mirror is tried only when the GitHub
 download fails, and its files go through the same signature checks, so
 the mirror itself needs no special trust.
@@ -598,6 +603,15 @@ to an earlier release (1.18.1 or newer) if a release has a problem;
 devices then switch down at their next check, through the same verified
 path. A version that crashed or failed its self-test on a device is
 never installed on it again; a fix ships as a new version.
+
+**Someone stopped the on-device firewall service, and it came back. Why?**
+On a device whose machine config has the on-device firewall on, the
+hourly update task starts its service again and reports it to the console
+(`on_device_firewall_service_stopped`). To turn the firewall off on one
+device, run `stepsecurity-dev-machine-guard.exe configure
+--install-on-device-firewall=false` as an administrator (or repair the MSI
+with `INSTALLONDEVICEFIREWALL=0`); the task then leaves it stopped. Remove
+it from the console or with `msiexec /x`.
 
 **What if SCCM repairs the app during an update or a scan?**
 The repair stops Dev Machine Guard first, then finishes normally, without
